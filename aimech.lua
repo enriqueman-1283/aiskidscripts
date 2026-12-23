@@ -141,7 +141,6 @@ local Config = {
 	UsePlayerAsCore = true,
 	FollowLerpAlpha = 0.55,
 	CoreName = "MechCore",
-	FolderName = "LooseParts",
 }
 
 local AssemblyOrder = {
@@ -229,6 +228,30 @@ local function getPrimaryPart(obj: Instance): BasePart?
 	return nil
 end
 
+local function isUnanchoredCandidate(obj: Instance): boolean
+	local char = LocalPlayer.Character
+	if char and (obj == char or obj:IsDescendantOf(char)) then
+		return false
+	end
+
+	if obj:IsA("BasePart") then
+		return not obj.Anchored
+	elseif obj:IsA("Model") then
+		local foundPart = false
+		for _, desc in ipairs(obj:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				foundPart = true
+				if desc.Anchored then
+					return false
+				end
+			end
+		end
+		return foundPart
+	end
+
+	return false
+end
+
 local function setState(obj: Instance, anchored: boolean, canCollide: boolean)
 	if obj:IsA("BasePart") then
 		obj.Anchored = anchored
@@ -266,9 +289,11 @@ local function getObjectCFrame(obj: Instance): CFrame?
 end
 
 local MountedParts: { { obj: Instance, entry: any } } = {}
+local MountedSet: { [Instance]: boolean } = {}
 
 local function clearMountedParts()
 	table.clear(MountedParts)
+	table.clear(MountedSet)
 end
 
 local function tweenToLiveTarget(obj: Instance, entry, duration: number)
@@ -325,6 +350,7 @@ Services.RunService.RenderStepped:Connect(function(dt: number)
 		local item = MountedParts[i]
 		local obj = item.obj
 		if not obj.Parent then
+			MountedSet[obj] = nil
 			table.remove(MountedParts, i)
 		else
 			local targetCF = getSlotTargetCFrame(item.entry)
@@ -355,14 +381,8 @@ local function assembleMech(statusLabel)
 	end
 
 	local anchorPart = getCoreAnchor()
-	local folder = Services.Workspace:FindFirstChild(Config.FolderName)
-
 	if not anchorPart then
 		reportStatus("Player character/root not found.", statusLabel)
-		return
-	end
-	if not folder then
-		reportStatus("Missing LooseParts folder.", statusLabel)
 		return
 	end
 
@@ -377,13 +397,17 @@ local function assembleMech(statusLabel)
 	clearMountedParts()
 
 	local claimed: { [string]: Instance } = {}
-	for _, obj in ipairs(folder:GetChildren()) do
-		local root = getPrimaryPart(obj)
-		if root and SlotLookup[obj.Name] and not claimed[obj.Name] then
-			local dist = (root.Position - anchorPart.Position).Magnitude
-			local ownerOk = (not Config.RequireOwnership) or hasOwnership(obj, Config.StrictOwnership)
-			if dist <= Config.PickupRadius and ownerOk then
-				claimed[obj.Name] = obj
+	for _, obj in ipairs(Services.Workspace:GetDescendants()) do
+		if (obj:IsA("BasePart") or obj:IsA("Model")) and SlotLookup[obj.Name] and not claimed[obj.Name] and not MountedSet[obj] then
+			if isUnanchoredCandidate(obj) then
+				local root = getPrimaryPart(obj)
+				if root then
+					local dist = (root.Position - anchorPart.Position).Magnitude
+					local ownerOk = (not Config.RequireOwnership) or hasOwnership(obj, Config.StrictOwnership)
+					if dist <= Config.PickupRadius and ownerOk then
+						claimed[obj.Name] = obj
+					end
+				end
 			end
 		end
 	end
@@ -396,7 +420,7 @@ local function assembleMech(statusLabel)
 	end
 
 	if total == 0 then
-		reportStatus("No owned parts in range (strict mode).", statusLabel)
+		reportStatus("No unanchored owned parts in range.", statusLabel)
 		return
 	end
 
@@ -425,6 +449,7 @@ local function assembleMech(statusLabel)
 				setState(obj, true, false)
 				tweenToLiveTarget(obj, entry, Config.TravelTime)
 
+				MountedSet[obj] = true
 				table.insert(MountedParts, {
 					obj = obj,
 					entry = entry,
